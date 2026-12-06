@@ -47,6 +47,10 @@ type HTTP1Transport struct {
 	tlsVerify           *TLSVerify
 	localAddr           string // Local IP to bind outgoing connections
 
+	// byteCount counts each new connection's traffic when set; see
+	// Transport.CountBytes.
+	byteCount atomic.Pointer[ByteCount]
+
 	// Cleanup
 	stopCleanup chan struct{}
 	closed      bool
@@ -705,6 +709,7 @@ func (t *HTTP1Transport) createConn(ctx context.Context, host, port, scheme stri
 		tcpConn.SetKeepAlivePeriod(30 * time.Second)
 		tcpConn.SetNoDelay(true)
 	}
+	rawConn = t.byteCount.Load().wrap(rawConn)
 
 	conn := &http1Conn{
 		host:       host,
@@ -801,6 +806,7 @@ func (t *HTTP1Transport) createConn(ctx context.Context, host, port, scheme stri
 				if dialErr != nil {
 					return nil, NewTLSError("speculative_fallback_dial", host, port, "h1", dialErr)
 				}
+				rawConn = t.byteCount.Load().wrap(rawConn)
 
 				// Redo TLS setup on the clean connection. The spec is resolved
 				// again rather than reused: ApplyPreset mutated the first one.

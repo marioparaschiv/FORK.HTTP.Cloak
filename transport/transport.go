@@ -612,6 +612,11 @@ type Transport struct {
 	h2MaxIdle time.Duration
 	h2MaxAge  time.Duration
 
+	// byteCount, set by CountBytes, counts the H1/H2 connections' traffic and
+	// is carried onto the transports SetProxy/SetPreset rebuild. Guarded by
+	// fieldsMu.
+	byteCount *ByteCount
+
 	// presetWire caches the request-invariant part of applyPresetHeaders for
 	// the current preset. It is its own synchronisation and is not guarded by
 	// fieldsMu: readers validate the entry against the preset they snapshot,
@@ -970,6 +975,7 @@ func (t *Transport) SetProxy(proxy *ProxyConfig) {
 	newH1 := NewHTTP1TransportWithConfig(preset, t.dnsCache, routing.tcpProxy, t.config)
 	newH2 := NewHTTP2TransportWithConfig(preset, t.dnsCache, routing.tcpProxy, t.config)
 	t.applyH2ConnLimits(newH2)
+	t.applyByteCount(newH1, newH2)
 
 	// Recreate HTTP/3 - with proxy support if applicable. Keyed off the UDP proxy
 	// (UDPProxy, else the unified URL), so a split TCP/UDP config still gets H3.
@@ -1068,6 +1074,7 @@ func (t *Transport) SetPreset(presetName string) {
 	newH1 := NewHTTP1TransportWithConfig(preset, t.dnsCache, routing.tcpProxy, t.config)
 	newH2 := NewHTTP2TransportWithConfig(preset, t.dnsCache, routing.tcpProxy, t.config)
 	t.applyH2ConnLimits(newH2)
+	t.applyByteCount(newH1, newH2)
 
 	// Recreate HTTP/3 - with proxy support if applicable.
 	var newH3 *HTTP3Transport
@@ -2662,6 +2669,39 @@ func (t *Transport) applyH2ConnLimits(h2 *HTTP2Transport) {
 	maxIdle, maxAge := t.h2MaxIdle, t.h2MaxAge
 	t.fieldsMu.RUnlock()
 	h2.SetConnLimits(maxIdle, maxAge)
+}
+
+// CountBytes starts counting the bytes the transport's HTTP/1.1 and HTTP/2
+// connections read and write, from the next connection they open, and returns
+// the count. Calling it again returns the same count.
+func (t *Transport) CountBytes() *ByteCount {
+	t.fieldsMu.Lock()
+	defer t.fieldsMu.Unlock()
+	if t.byteCount == nil {
+		t.byteCount = &ByteCount{}
+	}
+	t.h1Transport.byteCount.Store(t.byteCount)
+	t.h2Transport.byteCount.Store(t.byteCount)
+	return t.byteCount
+}
+
+// ByteCount is the count CountBytes started, or nil when it was never called.
+func (t *Transport) ByteCount() *ByteCount {
+	t.fieldsMu.RLock()
+	defer t.fieldsMu.RUnlock()
+	return t.byteCount
+}
+
+// applyByteCount carries the CountBytes count onto rebuilt, not yet published,
+// H1 and H2 transports.
+func (t *Transport) applyByteCount(h1 *HTTP1Transport, h2 *HTTP2Transport) {
+	t.fieldsMu.RLock()
+	count := t.byteCount
+	t.fieldsMu.RUnlock()
+	if count != nil {
+		h1.byteCount.Store(count)
+		h2.byteCount.Store(count)
+	}
 }
 
 // Preconnect opens the HTTP/2 connection a request to host:port would use,

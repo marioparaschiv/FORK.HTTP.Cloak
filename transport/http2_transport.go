@@ -38,6 +38,10 @@ type HTTP2Transport struct {
 	conns   map[string]*persistentConn
 	connsMu sync.RWMutex
 
+	// byteCount counts each new connection's traffic when set; see
+	// Transport.CountBytes.
+	byteCount atomic.Pointer[ByteCount]
+
 	// retired holds connections evicted from conns while a response body was
 	// still streaming on them. Their close is deferred until the body finishes,
 	// and without this list nothing would ever revisit them: cleanup() only
@@ -831,6 +835,7 @@ func (t *HTTP2Transport) establishConn(ctx context.Context, host, port string, s
 		tcpConn.SetKeepAlive(true)
 		tcpConn.SetKeepAlivePeriod(30 * time.Second)
 	}
+	rawConn = t.byteCount.Load().wrap(rawConn)
 
 	// Generate fresh spec for this connection to avoid race condition
 	// utls's ApplyPreset mutates the spec (clears KeyShares.Data, etc.), so each
@@ -955,6 +960,7 @@ func (t *HTTP2Transport) establishConn(ctx context.Context, host, port string, s
 			if dialErr != nil {
 				return nil, fmt.Errorf("speculative TLS fallback dial failed: %w", dialErr)
 			}
+			rawConn = t.byteCount.Load().wrap(rawConn)
 
 			// Regenerate fresh TLS spec (the previous one was consumed)
 			var fallbackSpec *utls.ClientHelloSpec

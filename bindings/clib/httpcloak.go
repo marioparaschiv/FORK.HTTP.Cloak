@@ -294,6 +294,7 @@ type SessionConfig struct {
 	QuicIdleTimeout               int                    `json:"quic_idle_timeout,omitempty"`                 // QUIC idle timeout in seconds (default: 30)
 	H2MaxIdleTime                 int                    `json:"h2_max_idle_time,omitempty"`                  // Seconds a pooled HTTP/2 connection may sit idle before it is dropped (default: 90)
 	H2MaxConnAge                  int                    `json:"h2_max_conn_age,omitempty"`                   // Seconds a pooled HTTP/2 connection may live before it is dropped (default: 300)
+	CountBytes                    bool                   `json:"count_bytes,omitempty"`                       // Count the H1/H2 connections' wire bytes; read with httpcloak_session_bytes
 	LocalAddress                  string                 `json:"local_address,omitempty"`                     // Local IP to bind outgoing connections (IPv6 rotation)
 	KeyLogFile                    string                 `json:"key_log_file,omitempty"`                      // Path to write TLS key log for Wireshark decryption
 	DisableECH                    bool                   `json:"disable_ech,omitempty"`                       // Disable ECH lookup for faster first request
@@ -1330,6 +1331,9 @@ func httpcloak_session_new(configJSON *C.char) (hcRet C.int64_t) {
 			time.Duration(config.H2MaxConnAge)*time.Second,
 		)
 	}
+	if config.CountBytes {
+		session.GetTransport().CountBytes()
+	}
 
 	sessionMu.Lock()
 	sessionCounter++
@@ -1484,6 +1488,30 @@ func httpcloak_session_conn_path(handle C.int64_t, url *C.char) (hcRet *C.char) 
 		"socket_rtt_us":    path.SocketRTT.Microseconds(),
 		"tls_handshake_us": path.TLSHandshake.Microseconds(),
 		"age_ms":           path.Age.Milliseconds(),
+	})
+	return C.CString(string(data))
+}
+
+// httpcloak_session_bytes answers the bytes the session's HTTP/1.1 and HTTP/2
+// connections have read and written since it was created with count_bytes:
+// {"read", "written"}, or an error JSON when it counts none.
+//
+//export httpcloak_session_bytes
+func httpcloak_session_bytes(handle C.int64_t) (hcRet *C.char) {
+	defer guardCharP("httpcloak_session_bytes", &hcRet)
+	session := getSession(handle)
+	if session == nil {
+		return makeErrorJSON(ErrInvalidSession)
+	}
+
+	count := session.GetTransport().ByteCount()
+	if count == nil {
+		return makeErrorJSON(fmt.Errorf("the session does not count bytes"))
+	}
+
+	data, _ := json.Marshal(map[string]uint64{
+		"read":    count.Read(),
+		"written": count.Written(),
 	})
 	return C.CString(string(data))
 }

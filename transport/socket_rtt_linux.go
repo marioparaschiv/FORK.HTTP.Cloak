@@ -40,6 +40,8 @@ func innermostTCP(c net.Conn) (*net.TCPConn, bool) {
 			c = conn.Conn
 		case *SpeculativeConn:
 			c = conn.Conn
+		case *countingConn:
+			c = conn.Conn
 		default:
 			return nil, false
 		}
